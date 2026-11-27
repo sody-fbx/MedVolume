@@ -1,0 +1,13 @@
+# 빌드 산출물
+out/
+build/
+.vs/
+vcpkg_installed/
+CMakeUserPresets.json
+*.user
+
+# 영상 데이터: 저장소에 올리지 않음
+data/
+*.dcm
+*.nii
+*.nii.gz
