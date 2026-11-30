@@ -3,8 +3,103 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
+
+#include <cstddef>   // offsetof
+#include <string>
 
 namespace {
+
+    const char* vertexShaderSource =
+        "#version 450 core\n"
+        "layout (location = 0) in vec3 aPos;\n"
+        "layout (location = 1) in vec3 aColor;\n"
+        "\n"
+        "out vec3 vColor;\n"
+        "\n"
+        "void main()\n"
+        "{\n"
+        "   vColor = aColor;\n"
+        "   gl_Position = vec4(aPos.x, aPos.y, aPos.z, 1.0);\n"
+        "}\0";
+
+    const char* fragmentShaderSource =
+        "#version 450 core\n"
+        "in vec3 vColor;\n"
+        "\n"
+        "layout (location = 0) out vec4 outColor;\n"
+        "\n"
+        "void main()\n"
+        "{\n"
+        "   outColor = vec4(vColor, 1.0f);\n"
+        "}\0";
+
+    struct Vertex
+    {
+        float x, y;      // 위치 (NDC)
+        float r, g, b;   // 색
+    };
+
+    const Vertex kTriangle[] = {
+        {  0.0f,  0.5f,   1.0f, 0.0f, 0.0f },   // 위: 빨강
+        { -0.5f, -0.5f,   0.0f, 1.0f, 0.0f },   // 왼쪽 아래: 초록
+        {  0.5f, -0.5f,   0.0f, 0.0f, 1.0f },   // 오른쪽 아래: 파랑
+    };
+
+    // ---- 셰이더 컴파일/링크 ----
+    GLuint compileShader(GLenum type, const char* source)
+    {
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+
+        GLint ok = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            GLint length = 0;
+            glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+            std::string log(length > 1 ? length : 1, '\0');
+            glGetShaderInfoLog(shader, length, nullptr, log.data());
+            std::fprintf(stderr, "[Shader] %s compile failed:\n%s\n",
+                type == GL_VERTEX_SHADER ? "vertex" : "fragment", log.c_str());
+            glDeleteShader(shader);
+            return 0;
+        }
+        return shader;
+    }
+
+    GLuint createProgram(const char* vsSource, const char* fsSource)
+    {
+        GLuint vs = compileShader(GL_VERTEX_SHADER, vsSource);
+        GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsSource);
+        if (!vs || !fs) {
+            glDeleteShader(vs);   // 0이면 GL이 무시함
+            glDeleteShader(fs);
+            return 0;
+        }
+
+        GLuint program = glCreateProgram();
+        glAttachShader(program, vs);
+        glAttachShader(program, fs);
+        glLinkProgram(program);
+
+        // 링크 후에는 셰이더 객체가 필요 없음 (프로그램이 지워질 때 함께 해제됨)
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+
+        GLint ok = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            GLint length = 0;
+            glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(length > 1 ? length : 1, '\0');
+            glGetProgramInfoLog(program, length, nullptr, log.data());
+            std::fprintf(stderr, "[Shader] link failed:\n%s\n", log.c_str());
+            glDeleteProgram(program);
+            return 0;
+        }
+        return program;
+    }
 
     void glfwErrorCallback(int code, const char* description)
     {
@@ -144,7 +239,31 @@ int main()
     glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
     glViewport(0, 0, fbWidth, fbHeight);
 
-    glEnable(0xFFFF);
+    GLuint shaderProgram = createProgram(vertexShaderSource, fragmentShaderSource);
+    if (!shaderProgram) {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return EXIT_FAILURE;
+    }
+
+    GLuint VAO = 0, VBO = 0;
+    glGenVertexArrays(1, &VAO);
+    glBindVertexArray(VAO);                     // 이후 attribute 설정이 이 VAO에 기록됨
+
+    glGenBuffers(1, &VBO);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kTriangle), kTriangle, GL_STATIC_DRAW);
+
+    // attribute 0: 위치 (float 2개)
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, x)));
+    glEnableVertexAttribArray(0);
+
+    // attribute 1: 색 (float 3개)
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, r)));
+    glEnableVertexAttribArray(1);
+
+    glBindVertexArray(0);
+
     // Render Loop
     while (!glfwWindowShouldClose(window)) {    // 창을 닫으라는 지시 확인
         glfwPollEvents();   // 이벤트 발생 여부 확인, 창 상태 갱신, 콜백 호출
@@ -155,9 +274,17 @@ int main()
         glClearColor(0.10f, 0.12f, 0.15f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
+        glUseProgram(shaderProgram);
+        glBindVertexArray(VAO);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+
         // Front Buffer와 Back Buffer를 교체
         glfwSwapBuffers(window);
     }
+
+    glDeleteVertexArrays(1, &VAO);
+    glDeleteBuffers(1, &VBO);
+    glDeleteProgram(shaderProgram);
 
     glfwDestroyWindow(window);
     glfwTerminate();    // GLFW가 할당한 리소스 모두 해제
